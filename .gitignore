@@ -1,0 +1,9 @@
+# Local binaries, release archives, history backups, and personal HID logs
+*.exe
+*.zip
+*.tmp
+*.log
+发布包/
+历史版本/
+HID-info.txt
+devices.txt
