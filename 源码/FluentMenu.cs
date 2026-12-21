@@ -5,25 +5,23 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-internal enum MenuActionKind { Refresh, MoveRight, Startup, OpenHistory, ClearHistory, Exit }
+internal enum MenuActionKind { Refresh, Stats, MoveRight, Startup, Exit }
 
 internal sealed class FluentMenu : ContextMenuStrip
 {
     private readonly DeviceCardsItem cardsItem;
     private readonly FluentActionItem refreshItem;
+    private readonly FluentActionItem statsItem;
     private readonly FluentActionItem moveRightItem;
     private readonly FluentActionItem startupItem;
-    private readonly FluentActionItem openHistoryItem;
-    private readonly FluentActionItem clearHistoryItem;
     private readonly FluentActionItem exitItem;
     private readonly FluentMenuRenderer renderer;
     private bool dark = true;
 
     public event EventHandler RefreshRequested;
+    public event EventHandler StatsRequested;
     public event EventHandler MoveRightToggled;
     public event EventHandler StartupToggled;
-    public event EventHandler OpenHistoryRequested;
-    public event EventHandler ClearHistoryRequested;
     public event EventHandler ExitRequested;
 
     public FluentMenu()
@@ -39,27 +37,23 @@ internal sealed class FluentMenu : ContextMenuStrip
 
         cardsItem = new DeviceCardsItem(() => dark);
         refreshItem = new FluentActionItem("立即刷新", MenuActionKind.Refresh);
+        statsItem = new FluentActionItem("电量统计与趋势", MenuActionKind.Stats);
         moveRightItem = new FluentActionItem("移到 ^ 右侧（托盘区）", MenuActionKind.MoveRight);
         startupItem = new FluentActionItem("登录 Windows 时启动", MenuActionKind.Startup);
-        openHistoryItem = new FluentActionItem("打开历史记录目录", MenuActionKind.OpenHistory);
-        clearHistoryItem = new FluentActionItem("清除历史记录", MenuActionKind.ClearHistory);
         exitItem = new FluentActionItem("退出", MenuActionKind.Exit);
 
         refreshItem.Click += (s, e) => { if (RefreshRequested != null) RefreshRequested(this, EventArgs.Empty); };
+        statsItem.Click += (s, e) => { if (StatsRequested != null) StatsRequested(this, EventArgs.Empty); };
         moveRightItem.Click += (s, e) => { if (MoveRightToggled != null) MoveRightToggled(this, EventArgs.Empty); };
         startupItem.Click += (s, e) => { if (StartupToggled != null) StartupToggled(this, EventArgs.Empty); };
-        openHistoryItem.Click += (s, e) => { if (OpenHistoryRequested != null) OpenHistoryRequested(this, EventArgs.Empty); };
-        clearHistoryItem.Click += (s, e) => { if (ClearHistoryRequested != null) ClearHistoryRequested(this, EventArgs.Empty); };
         exitItem.Click += (s, e) => { if (ExitRequested != null) ExitRequested(this, EventArgs.Empty); };
 
         Items.Add(cardsItem);
         Items.Add(new ToolStripSeparator());
         Items.Add(refreshItem);
+        Items.Add(statsItem);
         Items.Add(moveRightItem);
         Items.Add(startupItem);
-        Items.Add(new ToolStripSeparator());
-        Items.Add(openHistoryItem);
-        Items.Add(clearHistoryItem);
         Items.Add(new ToolStripSeparator());
         Items.Add(exitItem);
 
@@ -111,7 +105,7 @@ internal sealed class FluentMenu : ContextMenuStrip
         Padding = new Padding(pad, pad, pad, pad);
 
         cardsItem.Scale = scale;
-        int itemW = (int)Math.Round(288 * scale);
+        int itemW = (int)Math.Round(284 * scale);
         int cardsH = cardsItem.ComputeHeight();
         int itemH = (int)Math.Round(32 * scale);
         int sepH = (int)Math.Round(9 * scale);
@@ -119,16 +113,14 @@ internal sealed class FluentMenu : ContextMenuStrip
         cardsItem.AutoSize = false;
         cardsItem.Size = new Size(itemW, cardsH);
         refreshItem.AutoSize = false;
+        statsItem.AutoSize = false;
         moveRightItem.AutoSize = false;
         startupItem.AutoSize = false;
-        openHistoryItem.AutoSize = false;
-        clearHistoryItem.AutoSize = false;
         exitItem.AutoSize = false;
         refreshItem.Size = new Size(itemW, itemH);
+        statsItem.Size = new Size(itemW, itemH);
         moveRightItem.Size = new Size(itemW, itemH);
         startupItem.Size = new Size(itemW, itemH);
-        openHistoryItem.Size = new Size(itemW, itemH);
-        clearHistoryItem.Size = new Size(itemW, itemH);
         exitItem.Size = new Size(itemW, itemH);
 
         foreach (ToolStripItem item in Items)
@@ -140,7 +132,7 @@ internal sealed class FluentMenu : ContextMenuStrip
                 item.Size = new Size(itemW, sepH);
             }
         }
-        Size = new Size(itemW + pad * 2, cardsH + itemH * 6 + sepH * 3 + pad * 2);
+        Size = new Size(itemW + pad * 2, cardsH + itemH * 5 + sepH * 2 + pad * 2);
     }
 
     private float GetScale()
@@ -230,13 +222,13 @@ internal sealed class DeviceCardsItem : ToolStripItem
         float padY = 3f * Scale;
         if (devices.Length == 0)
             return (int)Math.Round(padY * 2f + 68f * Scale);
-        float cardH = 126f * Scale;
+        float cardH = 78f * Scale;
         return (int)Math.Round(padY * 2f + devices.Length * cardH + (devices.Length - 1) * gap);
     }
 
     public override Size GetPreferredSize(Size constrainingSize)
     {
-        return new Size((int)Math.Round(288 * Scale), ComputeHeight());
+        return new Size((int)Math.Round(284 * Scale), ComputeHeight());
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -264,7 +256,7 @@ internal sealed class DeviceCardsItem : ToolStripItem
             return;
         }
 
-        float cardH = 126f * s;
+        float cardH = 78f * s;
         for (int i = 0; i < devices.Length; i++)
         {
             DrawCard(g, new RectangleF(4f * s, y, Width - 8f * s, cardH), devices[i], dark, s, true);
@@ -288,7 +280,6 @@ internal sealed class DeviceCardsItem : ToolStripItem
 
         Color primaryText = dark ? Color.FromArgb(245, 245, 245) : Color.FromArgb(22, 24, 28);
         Color mutedText = dark ? Color.FromArgb(164, 168, 176) : Color.FromArgb(100, 108, 118);
-        Color subtleText = dark ? Color.FromArgb(142, 146, 155) : Color.FromArgb(116, 124, 134);
         Color accent = dev.Percent.HasValue
             ? (dev.Charging ? (dark ? Color.FromArgb(52, 211, 153) : Color.FromArgb(22, 163, 74))
                 : dev.Percent.Value <= 10 ? (dark ? Color.FromArgb(255, 82, 82) : Color.FromArgb(220, 38, 38))
@@ -299,16 +290,16 @@ internal sealed class DeviceCardsItem : ToolStripItem
 
         // Device glyph badge on left
         float badgeSize = 26f * s;
-        float bx = cardRect.X + 10f * s;
-        float by = cardRect.Y + 9f * s;
+        float bx = cardRect.X + 12f * s;
+        float by = cardRect.Y + 10f * s;
         using (var bp = BatteryRenderer.RoundedRect(new RectangleF(bx, by, badgeSize, badgeSize), 7f * s))
         using (var bb = new SolidBrush(isLow
             ? (dark ? Color.FromArgb(72, 239, 68, 68) : Color.FromArgb(30, 220, 38, 38))
             : (dark ? Color.FromArgb(62, 64, 70) : Color.FromArgb(226, 231, 238))))
             g.FillPath(bb, bp);
 
-        float gw = dev.Kind == DeviceKind.Keyboard ? 15.5f * s : 10.5f * s;
-        float gh = dev.Kind == DeviceKind.Keyboard ? 10.8f * s : 15.0f * s;
+        float gw = dev.Kind == DeviceKind.Keyboard ? 15.5f * s : dev.Kind == DeviceKind.Headset ? 14.2f * s : 10.5f * s;
+        float gh = dev.Kind == DeviceKind.Keyboard ? 10.8f * s : dev.Kind == DeviceKind.Headset ? 13.8f * s : 15.0f * s;
         var glyphRect = new RectangleF(bx + (badgeSize - gw) / 2f, by + (badgeSize - gh) / 2f, gw, gh);
         BatteryRenderer.DrawDeviceGlyph(g, dev.Kind, glyphRect, (dev.Charging || isLow) ? accent : primaryText, dev.Charging, s * 0.88f);
 
@@ -321,7 +312,7 @@ internal sealed class DeviceCardsItem : ToolStripItem
         using (var fmtRight = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
         {
             pctWidth = g.MeasureString(pctText, pctFont, 100, fmtRight).Width + 4f * s;
-            var pctRect = new RectangleF(cardRect.Right - 10f * s - pctWidth, by - 1f * s, pctWidth, 22f * s);
+            var pctRect = new RectangleF(cardRect.Right - 12f * s - pctWidth, by - 1f * s, pctWidth, 22f * s);
             g.DrawString(pctText, pctFont, pctBrush, pctRect, fmtRight);
         }
 
@@ -338,11 +329,11 @@ internal sealed class DeviceCardsItem : ToolStripItem
             g.DrawString(dev.Subtitle ?? "", subFont, subBrush, new RectangleF(textLeft, by + 14.5f * s, textMaxW + pctWidth * 0.45f, 14f * s), fmt);
         }
 
-        // Progress bar
-        float barX = cardRect.X + 10f * s;
-        float barY = showDetails ? cardRect.Y + 42f * s : cardRect.Bottom - 13f * s;
-        float barW = cardRect.Width - 20f * s;
-        float barH = Math.Max(4.5f, 4.8f * s);
+        // Slim progress bar
+        float barX = cardRect.X + 12f * s;
+        float barY = showDetails ? cardRect.Y + 43f * s : cardRect.Bottom - 13f * s;
+        float barW = cardRect.Width - 24f * s;
+        float barH = Math.Max(4f, 4.2f * s);
         using (var trackPath = BatteryRenderer.RoundedRect(new RectangleF(barX, barY, barW, barH), barH * 0.5f))
         using (var trackBrush = new SolidBrush(dark
             ? Color.FromArgb(68, 70, 76)
@@ -362,100 +353,15 @@ internal sealed class DeviceCardsItem : ToolStripItem
                 g.FillPath(fillBrush, fillPath);
         }
 
-        if (!showDetails) return;
+        if (!showDetails || String.IsNullOrEmpty(dev.StatLine1)) return;
 
-        // History stats lines
-        using (var statFont1 = new Font("Microsoft YaHei UI", 9.8f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var statFont2 = new Font("Microsoft YaHei UI", 9.2f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var statBrush1 = new SolidBrush(dev.Charging ? accent : (dark ? Color.FromArgb(214, 218, 226) : Color.FromArgb(52, 58, 68))))
-        using (var statBrush2 = new SolidBrush(subtleText))
+        // Single subtle summary line
+        Color statColor = dark ? Color.FromArgb(166, 172, 182) : Color.FromArgb(92, 100, 112);
+        using (var statFont = new Font("Microsoft YaHei UI", 9.6f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var statBrush = new SolidBrush(statColor))
         using (var fmt = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
         {
-            if (!String.IsNullOrEmpty(dev.StatLine1))
-                g.DrawString(dev.StatLine1, statFont1, statBrush1, new RectangleF(barX, cardRect.Y + 52f * s, barW, 14f * s), fmt);
-            if (!String.IsNullOrEmpty(dev.StatLine2))
-                g.DrawString(dev.StatLine2, statFont2, statBrush2, new RectangleF(barX, cardRect.Y + 67f * s, barW, 13f * s), fmt);
-        }
-
-        // 7-day mini sparkline chart
-        var chartRect = new RectangleF(barX, cardRect.Y + 84f * s, barW, 33f * s);
-        DrawSparkline(g, chartRect, dev.Sparkline, dev.Percent, accent, dark, s);
-    }
-
-    private static void DrawSparkline(Graphics g, RectangleF chartRect, HistoryPoint[] points, int? currentPercent, Color accent, bool dark, float s)
-    {
-        using (var bgPath = BatteryRenderer.RoundedRect(chartRect, 5f * s))
-        using (var bgBrush = new SolidBrush(dark ? Color.FromArgb(38, 40, 44) : Color.FromArgb(230, 234, 240)))
-            g.FillPath(bgBrush, bgPath);
-
-        float midY = chartRect.Y + chartRect.Height * 0.55f;
-        using (var refPen = new Pen(dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0), 1f))
-            g.DrawLine(refPen, chartRect.X + 6f * s, midY, chartRect.Right - 6f * s, midY);
-
-        Color labelCol = dark ? Color.FromArgb(115, 120, 130) : Color.FromArgb(132, 140, 150);
-        using (var lblFont = new Font("Microsoft YaHei UI", 8.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (var lblBrush = new SolidBrush(labelCol))
-        {
-            g.DrawString("7天趋势", lblFont, lblBrush, chartRect.X + 6f * s, chartRect.Y + 2f * s);
-            if (points == null || points.Length < 2)
-            {
-                using (var fmtR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far })
-                    g.DrawString("记录中", lblFont, lblBrush, new RectangleF(chartRect.Right - 66f * s, chartRect.Y + 2f * s, 60f * s, 12f * s), fmtR);
-            }
-        }
-
-        float px = chartRect.X + 6f * s;
-        float py = chartRect.Y + 13f * s;
-        float pw = Math.Max(10f, chartRect.Width - 12f * s);
-        float ph = Math.Max(6f, chartRect.Height - 17f * s);
-
-        if (points != null && points.Length >= 2)
-        {
-            long endTicks = DateTime.UtcNow.Ticks;
-            long startTicks = new DateTime(endTicks, DateTimeKind.Utc).AddDays(-7).Ticks;
-            if (points[points.Length - 1].UtcTicks > endTicks)
-                endTicks = points[points.Length - 1].UtcTicks;
-            long span = Math.Max(1L, endTicks - startTicks);
-
-            var coords = new PointF[points.Length];
-            for (int i = 0; i < points.Length; i++)
-            {
-                double tx = (double)(points[i].UtcTicks - startTicks) / span;
-                if (tx < 0.0) tx = 0.0;
-                if (tx > 1.0) tx = 1.0;
-                int pct = Math.Max(0, Math.Min(100, points[i].Percent));
-                coords[i] = new PointF((float)(px + tx * pw), py + ph * (1f - pct / 100f));
-            }
-
-            var poly = new PointF[coords.Length + 2];
-            poly[0] = new PointF(coords[0].X, py + ph);
-            for (int i = 0; i < coords.Length; i++) poly[i + 1] = coords[i];
-            poly[poly.Length - 1] = new PointF(coords[coords.Length - 1].X, py + ph);
-
-            using (var areaBrush = new LinearGradientBrush(
-                new PointF(px, py),
-                new PointF(px, py + ph + 1f),
-                Color.FromArgb(48, accent),
-                Color.FromArgb(0, accent)))
-                g.FillPolygon(areaBrush, poly);
-
-            using (var linePen = new Pen(accent, Math.Max(1.3f, 1.5f * s)) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-                g.DrawLines(linePen, coords);
-
-            PointF lastPt = coords[coords.Length - 1];
-            float r = 2.5f * s;
-            using (var dotBrush = new SolidBrush(accent))
-                g.FillEllipse(dotBrush, lastPt.X - r, lastPt.Y - r, r * 2f, r * 2f);
-        }
-        else if (currentPercent.HasValue)
-        {
-            int pct = Math.Max(0, Math.Min(100, currentPercent.Value));
-            float lineY = py + ph * (1f - pct / 100f);
-            using (var flatPen = new Pen(Color.FromArgb(140, accent), Math.Max(1.2f, 1.3f * s)))
-                g.DrawLine(flatPen, px, lineY, px + pw, lineY);
-            float r = 2.5f * s;
-            using (var dotBrush = new SolidBrush(accent))
-                g.FillEllipse(dotBrush, px + pw - r, lineY - r, r * 2f, r * 2f);
+            g.DrawString(dev.StatLine1, statFont, statBrush, new RectangleF(barX, cardRect.Y + 53f * s, barW, 14f * s), fmt);
         }
     }
 }
@@ -499,8 +405,6 @@ internal sealed class FluentMenuRenderer : ToolStripRenderer, IDisposable
         Color hoverBg;
         if (item.Kind == MenuActionKind.Exit)
             hoverBg = dark ? Color.FromArgb(72, 239, 68, 68) : Color.FromArgb(28, 220, 38, 38);
-        else if (item.Kind == MenuActionKind.ClearHistory)
-            hoverBg = dark ? Color.FromArgb(52, 245, 158, 11) : Color.FromArgb(24, 217, 119, 6);
         else
             hoverBg = dark ? Color.FromArgb(56, 56, 56) : Color.FromArgb(234, 236, 240);
 
@@ -531,8 +435,6 @@ internal sealed class FluentMenuRenderer : ToolStripRenderer, IDisposable
             fg = dark ? Color.FromArgb(115, 115, 115) : Color.FromArgb(160, 160, 160);
         else if (item.Kind == MenuActionKind.Exit && item.Selected)
             fg = dark ? Color.FromArgb(252, 165, 165) : Color.FromArgb(185, 28, 28);
-        else if (item.Kind == MenuActionKind.ClearHistory && item.Selected)
-            fg = dark ? Color.FromArgb(253, 224, 71) : Color.FromArgb(180, 83, 9);
         else
             fg = dark ? Color.FromArgb(242, 242, 242) : Color.FromArgb(26, 28, 32);
 
@@ -562,7 +464,6 @@ internal sealed class FluentMenuRenderer : ToolStripRenderer, IDisposable
         {
             if (kind == MenuActionKind.Refresh)
             {
-                // Classic clockwise refresh arrow: sweeps 290° from 4 o'clock around bottom-left-top to 2 o'clock
                 g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, 35f, 290f);
                 float tipX = cx + r * 0.82f;
                 float tipY = cy - r * 0.57f;
@@ -573,9 +474,23 @@ internal sealed class FluentMenuRenderer : ToolStripRenderer, IDisposable
                     new PointF(tipX, tipY - wing)
                 });
             }
+            else if (kind == MenuActionKind.Stats)
+            {
+                float lx = cx - r * 0.90f;
+                float rx = cx + r * 0.92f;
+                float ty = cy - r * 0.82f;
+                float by = cy + r * 0.82f;
+                g.DrawLine(pen, lx, ty, lx, by);
+                g.DrawLine(pen, lx, by, rx, by);
+                g.DrawLines(pen, new[] {
+                    new PointF(lx + r * 0.25f, by - r * 0.42f),
+                    new PointF(cx - r * 0.12f, by - r * 0.92f),
+                    new PointF(cx + r * 0.30f, by - r * 0.62f),
+                    new PointF(rx - r * 0.05f, ty + r * 0.25f)
+                });
+            }
             else if (kind == MenuActionKind.MoveRight)
             {
-                // Clean horizontal position swap arrows (left <-> right)
                 float topY = cy - r * 0.42f;
                 float botY = cy + r * 0.42f;
                 g.DrawLine(pen, cx - r * 0.85f, topY, cx + r * 0.85f, topY);
@@ -595,39 +510,6 @@ internal sealed class FluentMenuRenderer : ToolStripRenderer, IDisposable
             {
                 g.DrawArc(pen, cx - r * 0.92f, cy - r * 0.86f, r * 1.84f, r * 1.84f, -52, 284);
                 g.DrawLine(pen, cx, cy - r * 1.05f, cx, cy - r * 0.15f);
-            }
-            else if (kind == MenuActionKind.OpenHistory)
-            {
-                float fx = cx - r * 0.96f;
-                float fy = cy - r * 0.72f;
-                float fw = r * 1.92f;
-                float fh = r * 1.48f;
-                g.DrawLines(pen, new[] {
-                    new PointF(fx, fy + fh),
-                    new PointF(fx, fy),
-                    new PointF(fx + fw * 0.42f, fy),
-                    new PointF(fx + fw * 0.56f, fy + fh * 0.22f),
-                    new PointF(fx + fw, fy + fh * 0.22f),
-                    new PointF(fx + fw, fy + fh),
-                    new PointF(fx, fy + fh)
-                });
-            }
-            else if (kind == MenuActionKind.ClearHistory)
-            {
-                float bx = cx - r * 0.65f;
-                float bw = r * 1.30f;
-                float topY = cy - r * 0.56f;
-                float botY = cy + r * 0.86f;
-                g.DrawLine(pen, cx - r * 0.88f, topY, cx + r * 0.88f, topY);
-                g.DrawLine(pen, cx - r * 0.30f, cy - r * 0.86f, cx + r * 0.30f, cy - r * 0.86f);
-                g.DrawLines(pen, new[] {
-                    new PointF(bx, topY),
-                    new PointF(bx + r * 0.12f, botY),
-                    new PointF(bx + bw - r * 0.12f, botY),
-                    new PointF(bx + bw, topY)
-                });
-                g.DrawLine(pen, cx - r * 0.22f, topY + r * 0.35f, cx - r * 0.20f, botY - r * 0.28f);
-                g.DrawLine(pen, cx + r * 0.22f, topY + r * 0.35f, cx + r * 0.20f, botY - r * 0.28f);
             }
             else
             {

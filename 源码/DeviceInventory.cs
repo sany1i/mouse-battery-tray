@@ -47,7 +47,7 @@ internal static partial class Receiver
                 DeviceKind? resolved = ClassifyBluetoothDevice(id, name, appearance, btKinds);
                 if (!resolved.HasValue || resolved.Value != targetKind) continue;
                 if (String.IsNullOrWhiteSpace(name))
-                    name = targetKind == DeviceKind.Mouse ? "蓝牙鼠标" : "蓝牙键盘";
+                    name = targetKind == DeviceKind.Mouse ? "蓝牙鼠标" : targetKind == DeviceKind.Headset ? "蓝牙耳机" : "蓝牙键盘";
                 return new DeviceBattery { Id = "bt:" + id, Kind = targetKind, Name = name, Percent = percent, Present = true };
             }
         }
@@ -126,10 +126,13 @@ internal static partial class Receiver
     {
         if (appearance == 961) return DeviceKind.Keyboard;
         if (appearance == 962) return DeviceKind.Mouse;
+        if (appearance == 0x0401 || appearance == 0x0402 || appearance == 0x0403 || appearance == 0x0404) return DeviceKind.Headset;
 
         string n = name ?? "";
         if (ContainsAny(n, "Z75", "VK 75", "VK75", "K99", "V98", "G87", "F75", "AK820", "Keyboard", "键盘"))
             return DeviceKind.Keyboard;
+        if (ContainsAny(n, "Headset", "Headphone", "V9", "X9", "S9", "G9", "AirPods", "WH-", "Buds", "耳机"))
+            return DeviceKind.Headset;
         if (ContainsAny(n, "MCHOSE A", "MCHOSE L", "MCHOSE M", "MCHOSE G", "VT9", "VT3", "G502", "Mouse", "鼠标"))
             return DeviceKind.Mouse;
 

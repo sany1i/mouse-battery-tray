@@ -133,6 +133,8 @@ internal static partial class Receiver
             {
                 if (String.Equals(v, "keyboard", StringComparison.OrdinalIgnoreCase) || String.Equals(v, "kbd", StringComparison.OrdinalIgnoreCase))
                     rule.Kind = DeviceKind.Keyboard;
+                else if (String.Equals(v, "headset", StringComparison.OrdinalIgnoreCase) || String.Equals(v, "headphone", StringComparison.OrdinalIgnoreCase) || v == "耳机")
+                    rule.Kind = DeviceKind.Headset;
                 else if (String.Equals(v, "mouse", StringComparison.OrdinalIgnoreCase))
                     rule.Kind = DeviceKind.Mouse;
             }

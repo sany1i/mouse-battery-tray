@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Microsoft.Win32;
 
 internal struct HistoryPoint
 {
@@ -19,11 +20,36 @@ internal struct HistorySummary
     public HistoryPoint[] Sparkline;
 }
 
+internal sealed class DeviceHistorySnapshot
+{
+    public string Id;
+    public string Name;
+    public DeviceKind Kind;
+    public bool Online;
+    public int? CurrentPercent;
+    public bool Charging;
+    public bool Asleep;
+    public string Subtitle;
+    public string SinceChargeTitle;
+    public string SinceChargeValue;
+    public string SinceChargeSub;
+    public string RemainingValue;
+    public string DailyDrainSub;
+    public string ChargeCountValue;
+    public string LongestRunSub;
+    public HistoryPoint[] AllPoints;
+}
+
 internal static class BatteryHistory
 {
     private const int RetentionDays = 14;
     private const int SparklineDays = 7;
+    private const int DischargeLookbackDays = 21;
+    private const double DischargeHalfLifeDays = 7.0;
     private const int MaxPointsPerDevice = 400;
+    private const int MaxForeverPointsPerDevice = 20000;
+    private const string PrefKey = @"Software\MouseBatteryTray";
+    private const string PrefKeepForever = "KeepHistoryForever";
 
     internal static readonly string HistoryDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -51,6 +77,48 @@ internal static class BatteryHistory
     private static readonly Dictionary<string, DeviceRecord> records =
         new Dictionary<string, DeviceRecord>(StringComparer.OrdinalIgnoreCase);
     private static bool loaded;
+    private static bool? keepForeverCache;
+
+    public static bool KeepForever
+    {
+        get
+        {
+            lock (sync)
+            {
+                if (!keepForeverCache.HasValue)
+                    keepForeverCache = LoadKeepForeverPref();
+                return keepForeverCache.Value;
+            }
+        }
+        set
+        {
+            lock (sync)
+            {
+                keepForeverCache = value;
+                SaveKeepForeverPref(value);
+            }
+        }
+    }
+
+    private static bool LoadKeepForeverPref()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(PrefKey))
+                return key != null && Object.Equals(key.GetValue(PrefKeepForever), 1);
+        }
+        catch { return false; }
+    }
+
+    private static void SaveKeepForeverPref(bool value)
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(PrefKey))
+                key.SetValue(PrefKeepForever, value ? 1 : 0, RegistryValueKind.DWord);
+        }
+        catch { }
+    }
 
     private static void EnsureLoaded()
     {
@@ -61,7 +129,8 @@ internal static class BatteryHistory
         try
         {
             string[] lines = File.ReadAllLines(HistoryFile, Encoding.UTF8);
-            long cutoff = DateTime.UtcNow.AddDays(-RetentionDays).Ticks;
+            bool keepForever = keepForeverCache.HasValue ? keepForeverCache.Value : (keepForeverCache = LoadKeepForeverPref()).Value;
+            long cutoff = keepForever ? 0L : DateTime.UtcNow.AddDays(-RetentionDays).Ticks;
             for (int i = 0; i < lines.Length; i++)
             {
                 string line = lines[i];
@@ -224,18 +293,23 @@ internal static class BatteryHistory
         try
         {
             Directory.CreateDirectory(HistoryDir);
-            long cutoff = new DateTime(nowTicks, DateTimeKind.Utc).AddDays(-RetentionDays).Ticks;
+            bool keepForever = keepForeverCache.HasValue ? keepForeverCache.Value : (keepForeverCache = LoadKeepForeverPref()).Value;
+            long cutoff = keepForever ? 0L : new DateTime(nowTicks, DateTimeKind.Utc).AddDays(-RetentionDays).Ticks;
+            int maxPts = keepForever ? MaxForeverPointsPerDevice : MaxPointsPerDevice;
             var lines = new List<string>(records.Count * 16);
 
             foreach (DeviceRecord rec in records.Values)
             {
-                int removeCount = 0;
-                while (removeCount < rec.Points.Count && rec.Points[removeCount].UtcTicks < cutoff)
-                    removeCount++;
-                if (removeCount > 0)
-                    rec.Points.RemoveRange(0, removeCount);
-                if (rec.Points.Count > MaxPointsPerDevice)
-                    rec.Points.RemoveRange(0, rec.Points.Count - MaxPointsPerDevice);
+                if (!keepForever)
+                {
+                    int removeCount = 0;
+                    while (removeCount < rec.Points.Count && rec.Points[removeCount].UtcTicks < cutoff)
+                        removeCount++;
+                    if (removeCount > 0)
+                        rec.Points.RemoveRange(0, removeCount);
+                }
+                if (rec.Points.Count > maxPts)
+                    rec.Points.RemoveRange(0, rec.Points.Count - maxPts);
 
                 lines.Add(String.Join("|", new[]
                 {
@@ -298,23 +372,17 @@ internal static class BatteryHistory
                 {
                     line1 = "已充满 · 可拔下充电线";
                 }
-                else if (rec != null && rec.ChargeStartTicks > 0 && currentPercent.HasValue && currentPercent.Value > rec.ChargeStartPercent)
+                else if (currentPercent.HasValue)
                 {
-                    double gained = currentPercent.Value - rec.ChargeStartPercent;
-                    double elapsedMins = TimeSpan.FromTicks(Math.Max(0, nowTicks - rec.ChargeStartTicks)).TotalMinutes;
-                    if (elapsedMins >= 1.0 && gained >= 2.0)
-                    {
-                        double remMins = Math.Max(1.0, Math.Min(600.0, elapsedMins * (100 - currentPercent.Value) / gained));
-                        line1 = "充电中 · 约 " + FormatShortMinutes(remMins) + "充满";
-                    }
+                    double remMins = EstimateChargingMinutes(rec, currentPercent.Value, nowTicks);
+                    if (remMins > 0.0)
+                        line1 = "约 " + FormatShortMinutes(remMins) + "后充满";
                     else
-                    {
-                        line1 = "充电中 · 正在估算充满时间";
-                    }
+                        line1 = "正在估算充满时间";
                 }
                 else
                 {
-                    line1 = "充电中 · 正在估算充满时间";
+                    line1 = "正在估算充满时间";
                 }
             }
             else
@@ -338,96 +406,437 @@ internal static class BatteryHistory
                 line1 = part1 + " · " + part2;
             }
 
-            int count = rec != null ? rec.ChargeCount : 0;
-            double curRun = (rec != null && !charging && rec.LastChargeEndTicks > 0)
-                ? TimeSpan.FromTicks(Math.Max(0, nowTicks - rec.LastChargeEndTicks)).TotalMinutes
-                : 0.0;
-            double bestMins = Math.Max(rec != null ? rec.LongestRunMinutes : 0.0, curRun);
-            string line2 = bestMins >= 60.0
-                ? "累计充电 " + count + "次 · 最长续航 " + FormatDuration(TimeSpan.FromTicks((long)(bestMins * TimeSpan.TicksPerMinute)))
-                : "累计充电 " + count + "次 · 最长续航 记录中";
-
-            HistoryPoint[] spark = BuildSparkline(rec, currentPercent, charging, nowTicks);
             return new HistorySummary
             {
                 StatLine1 = line1,
-                StatLine2 = line2,
-                Sparkline = spark
+                StatLine2 = "",
+                Sparkline = new HistoryPoint[0]
             };
         }
     }
 
-    private static string EstimateDischargeSegment(DeviceRecord rec, int? currentPercent, long nowTicks)
+    public static DeviceHistorySnapshot[] GetAllSnapshots(DisplayDevice[] liveDevices)
     {
-        if (rec == null || !currentPercent.HasValue || rec.Points.Count < 2)
-            return null;
-
-        long windowStart = new DateTime(nowTicks, DateTimeKind.Utc).AddDays(-SparklineDays).Ticks;
-        int anchorIdx = -1;
-        int prevPct = currentPercent.Value;
-
-        for (int i = rec.Points.Count - 1; i >= 0; i--)
+        lock (sync)
         {
-            HistoryPoint pt = rec.Points[i];
-            if (pt.UtcTicks < windowStart) break;
-            if (pt.Charging) break;
-            if (pt.Percent + 5 <= prevPct) break;
-            anchorIdx = i;
-            prevPct = pt.Percent;
-        }
+            EnsureLoaded();
+            long nowTicks = DateTime.UtcNow.Ticks;
+            var result = new List<DeviceHistorySnapshot>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        if (anchorIdx < 0)
-            return null;
-
-        HistoryPoint anchor = rec.Points[anchorIdx];
-        double drop = anchor.Percent - currentPercent.Value;
-        double hours = TimeSpan.FromTicks(Math.Max(0, nowTicks - anchor.UtcTicks)).TotalHours;
-        if (!((drop >= 3.0 && hours >= 1.0) || (drop >= 2.0 && hours >= 2.0)))
-            return null;
-
-        double pctPerHour = drop / hours;
-        double pctPerDay = pctPerHour * 24.0;
-        if (pctPerDay < 0.1 || pctPerDay > 400.0)
-            return null;
-
-        double remHours = currentPercent.Value / pctPerHour;
-        return FormatRemaining(remHours) + " · " + FormatDrain(pctPerDay);
-    }
-
-    private static HistoryPoint[] BuildSparkline(DeviceRecord rec, int? currentPercent, bool charging, long nowTicks)
-    {
-        long startTicks = new DateTime(nowTicks, DateTimeKind.Utc).AddDays(-SparklineDays).Ticks;
-        var list = new List<HistoryPoint>();
-
-        if (rec != null && rec.Points.Count > 0)
-        {
-            int firstInside = -1;
-            for (int i = 0; i < rec.Points.Count; i++)
+            if (liveDevices != null)
             {
-                if (rec.Points[i].UtcTicks >= startTicks)
+                for (int i = 0; i < liveDevices.Length; i++)
                 {
-                    firstInside = i;
-                    break;
+                    DisplayDevice dev = liveDevices[i];
+                    string cleanId = SanitizeField(dev.Id ?? "");
+                    if (String.IsNullOrEmpty(cleanId)) continue;
+                    seen.Add(cleanId);
+
+                    DeviceRecord rec;
+                    records.TryGetValue(cleanId, out rec);
+                    result.Add(BuildSnapshotLocked(
+                        cleanId,
+                        dev.Name ?? (rec != null ? rec.Name : cleanId),
+                        dev.Kind,
+                        true,
+                        dev.Percent,
+                        dev.Charging,
+                        dev.Asleep,
+                        dev.Subtitle ?? (dev.Charging ? "充电中" : dev.Asleep ? "休眠中" : "无线连接"),
+                        rec,
+                        nowTicks));
                 }
             }
-            if (firstInside > 0)
+
+            foreach (DeviceRecord rec in records.Values)
             {
-                HistoryPoint before = rec.Points[firstInside - 1];
-                list.Add(new HistoryPoint { UtcTicks = startTicks, Percent = before.Percent, Charging = before.Charging });
-            }
-            else if (firstInside < 0)
-            {
-                HistoryPoint last = rec.Points[rec.Points.Count - 1];
-                list.Add(new HistoryPoint { UtcTicks = startTicks, Percent = last.Percent, Charging = last.Charging });
+                if (seen.Contains(rec.Id)) continue;
+                int? lastPct = rec.LastPercent >= 0 ? (int?)rec.LastPercent : null;
+                result.Add(BuildSnapshotLocked(
+                    rec.Id,
+                    String.IsNullOrEmpty(rec.Name) ? rec.Id : rec.Name,
+                    InferKind(rec.Id),
+                    false,
+                    lastPct,
+                    false,
+                    false,
+                    "历史记录 · 未连接",
+                    rec,
+                    nowTicks));
             }
 
-            if (firstInside >= 0)
+            return result.ToArray();
+        }
+    }
+
+    private static DeviceHistorySnapshot BuildSnapshotLocked(
+        string id,
+        string name,
+        DeviceKind kind,
+        bool online,
+        int? currentPercent,
+        bool charging,
+        bool asleep,
+        string subtitle,
+        DeviceRecord rec,
+        long nowTicks)
+    {
+        string sinceTitle;
+        string sinceValue;
+        string sinceSub;
+
+        if (online && charging)
+        {
+            sinceTitle = "预计充满";
+            if (currentPercent.HasValue && currentPercent.Value >= 100)
             {
-                for (int i = firstInside; i < rec.Points.Count; i++)
+                sinceValue = "已充满";
+                sinceSub = "可拔下充电线";
+            }
+            else if (currentPercent.HasValue)
+            {
+                double remMins = EstimateChargingMinutes(rec, currentPercent.Value, nowTicks);
+                if (remMins > 0.0)
+                {
+                    sinceValue = "约 " + FormatShortMinutes(remMins);
+                    sinceSub = (rec != null && rec.ChargeStartTicks > 0 && currentPercent.Value > rec.ChargeStartPercent)
+                        ? ("已从 " + rec.ChargeStartPercent + "% 充起")
+                        : "当前充电中";
+                }
+                else
+                {
+                    sinceValue = "估算中";
+                    sinceSub = "当前充电中";
+                }
+            }
+            else
+            {
+                sinceValue = "估算中";
+                sinceSub = "当前充电中";
+            }
+        }
+        else if (rec != null && rec.LastChargeEndTicks > 0)
+        {
+            sinceTitle = "距上次充电";
+            sinceValue = FormatDuration(TimeSpan.FromTicks(Math.Max(0, nowTicks - rec.LastChargeEndTicks)));
+            sinceSub = rec.LastChargeEndPercent > 0 ? ("上次充至 " + rec.LastChargeEndPercent + "%") : "实时监测中";
+        }
+        else if (rec != null && rec.FirstSeenTicks > 0)
+        {
+            sinceTitle = "已持续记录";
+            sinceValue = FormatDuration(TimeSpan.FromTicks(Math.Max(0, nowTicks - rec.FirstSeenTicks)));
+            sinceSub = online ? "实时监测中" : "历史记录";
+        }
+        else
+        {
+            sinceTitle = "距上次充电";
+            sinceValue = "--";
+            sinceSub = "暂无充电记录";
+        }
+
+        string remText;
+        string drainText;
+        string remainingValue;
+        string dailyDrainSub;
+        if (online && charging)
+        {
+            remainingValue = "充电中";
+            dailyDrainSub = "暂停估算耗电";
+        }
+        else if (EstimateDischargeParts(rec, currentPercent, nowTicks, out remText, out drainText))
+        {
+            remainingValue = remText;
+            dailyDrainSub = drainText;
+        }
+        else
+        {
+            remainingValue = "估算中";
+            dailyDrainSub = "样本积累中";
+        }
+
+        int count = rec != null ? rec.ChargeCount : 0;
+        double curRun = (rec != null && !charging && rec.LastChargeEndTicks > 0)
+            ? TimeSpan.FromTicks(Math.Max(0, nowTicks - rec.LastChargeEndTicks)).TotalMinutes
+            : 0.0;
+        double bestMins = Math.Max(rec != null ? rec.LongestRunMinutes : 0.0, curRun);
+        string chargeCountValue = count + " 次";
+        string longestRunSub = bestMins >= 60.0
+            ? ("最长续航 " + FormatDuration(TimeSpan.FromTicks((long)(bestMins * TimeSpan.TicksPerMinute))))
+            : "最长续航 记录中";
+
+        return new DeviceHistorySnapshot
+        {
+            Id = id,
+            Name = name,
+            Kind = kind,
+            Online = online,
+            CurrentPercent = currentPercent,
+            Charging = charging,
+            Asleep = asleep,
+            Subtitle = subtitle,
+            SinceChargeTitle = sinceTitle,
+            SinceChargeValue = sinceValue,
+            SinceChargeSub = sinceSub,
+            RemainingValue = remainingValue,
+            DailyDrainSub = dailyDrainSub,
+            ChargeCountValue = chargeCountValue,
+            LongestRunSub = longestRunSub,
+            AllPoints = BuildAllPoints(rec, online ? currentPercent : null, charging, nowTicks)
+        };
+    }
+
+    private static DeviceKind InferKind(string id)
+    {
+        if (String.IsNullOrEmpty(id))
+            return DeviceKind.Mouse;
+        string lower = id.ToLowerInvariant();
+        if (lower.StartsWith("mchose_hs:") || lower.Contains("headset") || lower.Contains("headphone") ||
+            lower.Contains("v9") && !lower.Contains("v98") || lower.Contains("x9"))
+            return DeviceKind.Headset;
+        if (lower.StartsWith("bykbd:") || lower.StartsWith("evision:") || lower.StartsWith("ff60:") ||
+            lower.StartsWith("compx_kbd:") || lower.Contains("rongyuan") || lower.Contains("keyboard"))
+            return DeviceKind.Keyboard;
+        return DeviceKind.Mouse;
+    }
+
+    private static double EstimateChargingMinutes(DeviceRecord rec, int currentPercent, long nowTicks)
+    {
+        if (rec == null || currentPercent >= 100)
+            return -1.0;
+
+        double gained = 0.0;
+        double elapsedMins = 0.0;
+        bool found = false;
+
+        if (rec.Points.Count > 0)
+        {
+            var rev = new List<HistoryPoint>();
+            long maxGapTicks = TimeSpan.FromMinutes(90).Ticks;
+            long prevTicks = nowTicks;
+            for (int i = rec.Points.Count - 1; i >= 0; i--)
+            {
+                HistoryPoint pt = rec.Points[i];
+                if (!pt.Charging) break;
+                if (prevTicks - pt.UtcTicks > maxGapTicks) break;
+                rev.Add(pt);
+                prevTicks = pt.UtcTicks;
+            }
+
+            if (rev.Count > 0)
+            {
+                rev.Reverse();
+                if (rev[rev.Count - 1].UtcTicks < nowTicks)
+                {
+                    rev.Add(new HistoryPoint
+                    {
+                        UtcTicks = nowTicks,
+                        Percent = currentPercent,
+                        Charging = true
+                    });
+                }
+
+                // Ascending staircase: keeps the last timestamp at start% to ignore initial plug-in delay.
+                var steps = new List<HistoryPoint>();
+                steps.Add(rev[0]);
+                for (int i = 1; i < rev.Count; i++)
+                {
+                    HistoryPoint pt = rev[i];
+                    if (steps.Count == 1 && pt.Percent <= steps[0].Percent)
+                        steps[0] = pt;
+                    else if (pt.Percent > steps[steps.Count - 1].Percent)
+                        steps.Add(pt);
+                }
+
+                if (steps.Count >= 2)
+                {
+                    long winCutoff = nowTicks - TimeSpan.FromMinutes(30).Ticks;
+                    int anchorIdx = Math.Max(0, steps.Count - 5);
+                    while (anchorIdx < steps.Count - 1 && steps[anchorIdx].UtcTicks < winCutoff)
+                        anchorIdx++;
+
+                    double gWin = currentPercent - steps[anchorIdx].Percent;
+                    double tWin = TimeSpan.FromTicks(Math.Max(0L, nowTicks - steps[anchorIdx].UtcTicks)).TotalMinutes;
+                    if (gWin >= 2.0 && tWin >= 1.0)
+                    {
+                        gained = gWin;
+                        elapsedMins = tWin;
+                        found = true;
+                    }
+                    else
+                    {
+                        double gAll = currentPercent - steps[0].Percent;
+                        double tAll = TimeSpan.FromTicks(Math.Max(0L, nowTicks - steps[0].UtcTicks)).TotalMinutes;
+                        if (gAll >= 2.0 && tAll >= 1.0)
+                        {
+                            gained = gAll;
+                            elapsedMins = tAll;
+                            found = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!found && rec.ChargeStartTicks > 0 && currentPercent > rec.ChargeStartPercent)
+        {
+            double gFallback = currentPercent - rec.ChargeStartPercent;
+            double tFallback = TimeSpan.FromTicks(Math.Max(0L, nowTicks - rec.ChargeStartTicks)).TotalMinutes;
+            if (gFallback >= 2.0 && tFallback >= 1.0)
+            {
+                gained = gFallback;
+                elapsedMins = tFallback;
+                found = true;
+            }
+        }
+
+        if (!found)
+            return -1.0;
+
+        double ratePerMin = gained / elapsedMins;
+        if (ratePerMin < 0.01 || ratePerMin > 20.0)
+            return -1.0;
+
+        // Lithium CC/CV taper model: slower trickle above 80%.
+        double effRemaining;
+        if (currentPercent < 80)
+            effRemaining = (80 - currentPercent) + 1.8 * 20.0;
+        else
+            effRemaining = (100 - currentPercent) * 1.15;
+
+        double remMins = effRemaining / ratePerMin;
+        return Math.Max(1.0, Math.Min(600.0, remMins));
+    }
+
+    private static bool EstimateDischargeParts(DeviceRecord rec, int? currentPercent, long nowTicks, out string remText, out string drainText)
+    {
+        remText = null;
+        drainText = null;
+        if (rec == null || !currentPercent.HasValue || rec.Points.Count < 2)
+            return false;
+
+        long windowStart = new DateTime(nowTicks, DateTimeKind.Utc).AddDays(-DischargeLookbackDays).Ticks;
+        var series = new List<HistoryPoint>(rec.Points.Count + 1);
+        for (int i = 0; i < rec.Points.Count; i++)
+        {
+            HistoryPoint pt = rec.Points[i];
+            if (pt.UtcTicks >= windowStart)
+                series.Add(pt);
+        }
+
+        if (series.Count == 0 || series[series.Count - 1].UtcTicks < nowTicks)
+        {
+            series.Add(new HistoryPoint
+            {
+                UtcTicks = nowTicks,
+                Percent = currentPercent.Value,
+                Charging = false
+            });
+        }
+
+        if (series.Count < 2)
+            return false;
+
+        double wDrop = 0.0;
+        double wHours = 0.0;
+        double totalDrop = 0.0;
+        double totalHours = 0.0;
+
+        int segStart = -1;
+        for (int i = 0; i < series.Count; i++)
+        {
+            HistoryPoint pt = series[i];
+            if (pt.Charging)
+            {
+                if (segStart >= 0 && i - 1 > segStart)
+                    AccumulateDischargeSegment(series[segStart], series[i - 1], nowTicks, ref wDrop, ref wHours, ref totalDrop, ref totalHours);
+                segStart = -1;
+            }
+            else if (segStart < 0)
+            {
+                segStart = i;
+            }
+            else if (pt.Percent >= series[i - 1].Percent + 5)
+            {
+                // Offline charge jump ends previous discharging segment and starts a fresh one.
+                if (i - 1 > segStart)
+                    AccumulateDischargeSegment(series[segStart], series[i - 1], nowTicks, ref wDrop, ref wHours, ref totalDrop, ref totalHours);
+                segStart = i;
+            }
+        }
+        if (segStart >= 0 && series.Count - 1 > segStart)
+            AccumulateDischargeSegment(series[segStart], series[series.Count - 1], nowTicks, ref wDrop, ref wHours, ref totalDrop, ref totalHours);
+
+        if (!((totalDrop >= 3.0 && totalHours >= 4.0) || (totalDrop >= 2.0 && totalHours >= 12.0)))
+            return false;
+        if (wHours <= 0.0 || wDrop <= 0.0)
+            return false;
+
+        double pctPerHour = wDrop / wHours;
+        double pctPerDay = pctPerHour * 24.0;
+        if (pctPerDay < 0.1 || pctPerDay > 400.0)
+            return false;
+
+        double remHours = currentPercent.Value / pctPerHour;
+        remText = FormatRemaining(remHours);
+        drainText = FormatDrain(pctPerDay) + (totalHours < 24.0 ? "(初估)" : "");
+        return true;
+    }
+
+    private static void AccumulateDischargeSegment(
+        HistoryPoint startPt,
+        HistoryPoint endPt,
+        long nowTicks,
+        ref double wDrop,
+        ref double wHours,
+        ref double totalDrop,
+        ref double totalHours)
+    {
+        double drop = startPt.Percent - endPt.Percent;
+        double hours = TimeSpan.FromTicks(Math.Max(0L, endPt.UtcTicks - startPt.UtcTicks)).TotalHours;
+        if (hours < 1.5 || drop < 1.0)
+            return;
+        if (hours < 3.0 && drop < 2.0)
+            return;
+
+        double segPerDay = (drop / hours) * 24.0;
+        if (segPerDay < 0.05 || segPerDay > 400.0)
+            return;
+
+        long midTicks = startPt.UtcTicks + (endPt.UtcTicks - startPt.UtcTicks) / 2L;
+        double ageDays = Math.Max(0.0, TimeSpan.FromTicks(Math.Max(0L, nowTicks - midTicks)).TotalDays);
+        double decay = Math.Pow(0.5, ageDays / DischargeHalfLifeDays);
+        double shortScale = Math.Min(1.0, hours / 24.0);
+        double w = decay * shortScale;
+
+        wDrop += w * drop;
+        wHours += w * hours;
+        totalDrop += drop;
+        totalHours += hours;
+    }
+
+    private static string EstimateDischargeSegment(DeviceRecord rec, int? currentPercent, long nowTicks)
+    {
+        string remText;
+        string drainText;
+        if (!EstimateDischargeParts(rec, currentPercent, nowTicks, out remText, out drainText))
+            return null;
+        return remText + " · " + drainText;
+    }
+
+    private static HistoryPoint[] BuildAllPoints(DeviceRecord rec, int? currentPercent, bool charging, long nowTicks)
+    {
+        bool keepForever = keepForeverCache.HasValue ? keepForeverCache.Value : (keepForeverCache = LoadKeepForeverPref()).Value;
+        long cutoff = keepForever ? 0L : new DateTime(nowTicks, DateTimeKind.Utc).AddDays(-RetentionDays).Ticks;
+        var list = new List<HistoryPoint>();
+        if (rec != null && rec.Points.Count > 0)
+        {
+            for (int i = 0; i < rec.Points.Count; i++)
+            {
+                if (keepForever || rec.Points[i].UtcTicks >= cutoff)
                     list.Add(rec.Points[i]);
             }
         }
-
         if (currentPercent.HasValue)
         {
             if (list.Count == 0 || list[list.Count - 1].UtcTicks < nowTicks)
@@ -440,7 +849,6 @@ internal static class BatteryHistory
                 });
             }
         }
-
         return list.ToArray();
     }
 

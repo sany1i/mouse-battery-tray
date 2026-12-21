@@ -138,8 +138,10 @@ internal sealed class BatteryTray : ApplicationContext
 
     private readonly TraySlot mouseTray = new TraySlot();
     private readonly TraySlot keyboardTray = new TraySlot();
+    private readonly TraySlot headsetTray = new TraySlot();
     private readonly FluentMenu menu = new FluentMenu();
     private readonly TaskbarLabel label = new TaskbarLabel();
+    private HistoryWindow historyWindow;
     private readonly WindowsFormsSynchronizationContext uiContext = new WindowsFormsSynchronizationContext();
     private readonly System.Windows.Forms.Timer batteryTimer = new System.Windows.Forms.Timer { Interval = 60000 };
     private readonly System.Windows.Forms.Timer deviceDebounceTimer = new System.Windows.Forms.Timer { Interval = 900 };
@@ -167,14 +169,14 @@ internal sealed class BatteryTray : ApplicationContext
             menu.UpdateDevices(displayDevices, refreshing);
         };
         menu.RefreshRequested += (s, e) => RefreshBattery();
+        menu.StatsRequested += (s, e) => ShowHistoryWindow();
         menu.MoveRightToggled += (s, e) => TogglePositionRight();
         menu.StartupToggled += (s, e) => ToggleStartup();
-        menu.OpenHistoryRequested += (s, e) => BatteryHistory.OpenHistoryFolder();
-        menu.ClearHistoryRequested += (s, e) => ClearHistoryWithConfirm();
         menu.ExitRequested += (s, e) => ExitThread();
 
         BindTraySlot(mouseTray);
         BindTraySlot(keyboardTray);
+        BindTraySlot(headsetTray);
 
         label.MenuRequested += ShowMenuAboveLabel;
         label.TaskbarRestarted += OnTaskbarRestarted;
@@ -231,6 +233,8 @@ internal sealed class BatteryTray : ApplicationContext
         {
             ThemeState.Refresh();
             menu.ApplyTheme();
+            if (historyWindow != null && !historyWindow.IsDisposed)
+                historyWindow.ApplyTheme();
             UpdateDisplay();
         });
     }
@@ -259,6 +263,7 @@ internal sealed class BatteryTray : ApplicationContext
         if (exiting) return;
         mouseTray.Hide();
         keyboardTray.Hide();
+        headsetTray.Hide();
         UpdateDisplay();
     }
 
@@ -300,9 +305,11 @@ internal sealed class BatteryTray : ApplicationContext
 
         DisplayDevice? keyboard = FindByKind(DeviceKind.Keyboard);
         DisplayDevice? mouse = FindByKind(DeviceKind.Mouse);
+        DisplayDevice? headset = FindByKind(DeviceKind.Headset);
         bool readKeyboard = scanAll || (keyboard.HasValue && (retrySleeping || !keyboard.Value.Asleep));
         bool readMouse = scanAll || (mouse.HasValue && (retrySleeping || !mouse.Value.Asleep));
-        if (!readKeyboard && !readMouse)
+        bool readHeadset = scanAll || (headset.HasValue && (retrySleeping || !headset.Value.Asleep));
+        if (!readKeyboard && !readMouse && !readHeadset)
             return;
 
         refreshing = true;
@@ -310,8 +317,8 @@ internal sealed class BatteryTray : ApplicationContext
 
         try
         {
-            DeviceBattery[] raw = await Task.Run(() => Receiver.ReadAllAsync(readKeyboard, readMouse, scanAll));
-            var next = new List<DisplayDevice>(2);
+            DeviceBattery[] raw = await Task.Run(() => Receiver.ReadAllAsync(readKeyboard, readMouse, readHeadset, scanAll));
+            var next = new List<DisplayDevice>(3);
             if (!readKeyboard && keyboard.HasValue)
                 next.Add(keyboard.Value);
 
@@ -388,6 +395,9 @@ internal sealed class BatteryTray : ApplicationContext
 
             if (!readMouse && mouse.HasValue)
                 next.Add(mouse.Value);
+            if (!readHeadset && headset.HasValue)
+                next.Add(headset.Value);
+            next.Sort((a, b) => ((int)a.Kind).CompareTo((int)b.Kind));
             displayDevices = next.ToArray();
         }
         catch (Exception)
@@ -442,12 +452,14 @@ internal sealed class BatteryTray : ApplicationContext
         if (displayDevices.Length == 0)
         {
             keyboardTray.Hide();
+            headsetTray.Hide();
             mouseTray.Render(DeviceKind.Mouse, null, false, false, darkTaskbar, "外设电量 · 未检测到可读取电量的设备，右键可刷新");
         }
         else if (placeRightOfChevron)
         {
             DisplayDevice? mouseDev = FindByKind(DeviceKind.Mouse);
             DisplayDevice? kbdDev = FindByKind(DeviceKind.Keyboard);
+            DisplayDevice? hsDev = FindByKind(DeviceKind.Headset);
 
             if (mouseDev.HasValue)
                 mouseTray.Render(DeviceKind.Mouse, mouseDev.Value.Percent, mouseDev.Value.Charging, mouseDev.Value.Asleep, darkTaskbar, FormatDeviceTip(mouseDev.Value));
@@ -458,11 +470,17 @@ internal sealed class BatteryTray : ApplicationContext
                 keyboardTray.Render(DeviceKind.Keyboard, kbdDev.Value.Percent, kbdDev.Value.Charging, kbdDev.Value.Asleep, darkTaskbar, FormatDeviceTip(kbdDev.Value));
             else
                 keyboardTray.Hide();
+
+            if (hsDev.HasValue)
+                headsetTray.Render(DeviceKind.Headset, hsDev.Value.Percent, hsDev.Value.Charging, hsDev.Value.Asleep, darkTaskbar, FormatDeviceTip(hsDev.Value));
+            else
+                headsetTray.Hide();
         }
         else
         {
             // Left-of-chevron mode: hide tray icons unless taskbar strip cannot be placed (fallback).
             keyboardTray.Hide();
+            headsetTray.Hide();
             if (!showingLabel && displayDevices.Length > 0)
             {
                 DisplayDevice? trayDev = SelectTrayDevice();
@@ -479,6 +497,8 @@ internal sealed class BatteryTray : ApplicationContext
         }
 
         menu.UpdateDevices(displayDevices, refreshing);
+        if (historyWindow != null && !historyWindow.IsDisposed && historyWindow.Visible)
+            historyWindow.UpdateData(BatteryHistory.GetAllSnapshots(displayDevices));
     }
 
     private DisplayDevice? FindByKind(DeviceKind kind)
@@ -507,7 +527,7 @@ internal sealed class BatteryTray : ApplicationContext
         for (int i = 0; i < displayDevices.Length; i++)
         {
             var d = displayDevices[i];
-            string shortName = d.Kind == DeviceKind.Keyboard ? "键盘" : "鼠标";
+            string shortName = d.Kind == DeviceKind.Keyboard ? "键盘" : d.Kind == DeviceKind.Headset ? "耳机" : "鼠标";
             parts[i] = shortName + " " + (d.Percent.HasValue ? d.Percent.Value + "%" + (d.Charging ? " 充电中" : "") : "休眠中");
         }
         return String.Join("  |  ", parts);
@@ -559,6 +579,38 @@ internal sealed class BatteryTray : ApplicationContext
         }
         EnrichDisplayHistory();
         menu.UpdateDevices(displayDevices, refreshing);
+        if (historyWindow != null && !historyWindow.IsDisposed && historyWindow.Visible)
+            historyWindow.UpdateData(BatteryHistory.GetAllSnapshots(displayDevices));
+    }
+
+    private void ShowHistoryWindow()
+    {
+        if (exiting) return;
+        EnrichDisplayHistory();
+        DeviceHistorySnapshot[] snapshots = BatteryHistory.GetAllSnapshots(displayDevices);
+        if (historyWindow != null && !historyWindow.IsDisposed)
+        {
+            historyWindow.ApplyTheme();
+            historyWindow.UpdateData(snapshots);
+            if (historyWindow.WindowState == FormWindowState.Minimized)
+                historyWindow.WindowState = FormWindowState.Normal;
+            historyWindow.Activate();
+            return;
+        }
+
+        historyWindow = new HistoryWindow();
+        historyWindow.RefreshRequested += (s, e) => RefreshBattery();
+        historyWindow.ClearHistoryRequested += (s, e) => ClearHistoryWithConfirm();
+        historyWindow.FormClosed += (s, e) =>
+        {
+            var closed = historyWindow;
+            historyWindow = null;
+            if (closed != null && !closed.IsDisposed)
+                closed.Dispose();
+        };
+        historyWindow.UpdateData(snapshots);
+        historyWindow.Show();
+        historyWindow.Activate();
     }
 
     private void ShowMenuAboveLabel(Rectangle anchor)
@@ -674,6 +726,13 @@ internal sealed class BatteryTray : ApplicationContext
             label.Dispose();
             mouseTray.Dispose();
             keyboardTray.Dispose();
+            headsetTray.Dispose();
+            if (historyWindow != null && !historyWindow.IsDisposed)
+            {
+                historyWindow.Close();
+                historyWindow.Dispose();
+                historyWindow = null;
+            }
             menu.Dispose();
             uiContext.Dispose();
         }

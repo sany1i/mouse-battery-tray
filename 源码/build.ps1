@@ -11,15 +11,15 @@ if ($OutputPath) {
         !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md') -PathType Leaf)) {
         $outputDirectory = Split-Path -Parent $PSScriptRoot
     }
-    $outFile = Join-Path $outputDirectory '鼠标电量.exe'
+    $outFile = Join-Path $outputDirectory '外设电量.exe'
 }
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $options = '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
-        ("/out:$outFile"), '/win32manifest:app.manifest', '/win32icon:mouse.ico',
+        ("/out:$outFile"), '/win32manifest:app.manifest', '/win32icon:app.ico',
         '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll'
-    & $compiler $options MouseBatteryTray.cs TaskbarLabel.cs Receiver.cs StandardHid.cs VendorHid.cs CustomRules.cs DeviceInventory.cs BatteryHistory.cs BatteryRenderer.cs FluentMenu.cs
+    & $compiler $options MouseBatteryTray.cs TaskbarLabel.cs Receiver.cs StandardHid.cs VendorHid.cs CustomRules.cs DeviceInventory.cs BatteryHistory.cs BatteryRenderer.cs FluentMenu.cs HistoryWindow.cs
     if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)" }
 }
 finally {

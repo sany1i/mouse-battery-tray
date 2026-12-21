@@ -1,7 +1,8 @@
-# 自定义外设规则示例（重命名为 devices.txt 并放在 鼠标电量.exe 同目录即可生效）
-# 1) 映射到内置协议族（支持: logitech, compx17, compx_kbd, razer, evision, bykeyboard, realtek5253, rapoo, ff60, rongyuan_f7, k99v3）
+# 自定义外设规则示例（重命名为 devices.txt 并放在 外设电量.exe 同目录即可生效）
+# 1) 映射到内置协议族（支持: logitech, compx17, compx_kbd, razer, evision, bykeyboard, realtek5253, mchose_headset, rapoo, ff60, rongyuan_f7, k99v3）
 # vid=3554, pid=f58e, kind=mouse, protocol=compx17, name=VXE R1 Pro
 # vid=391d, pid=2a04, kind=keyboard, protocol=bykeyboard, name=VGN V98Pro V4
+# vid=3837, pid=600a, kind=headset, protocol=mchose_headset, name=MCHOSE V9 Turbo+
 # vid=1532, kind=mouse, protocol=razer, name=Razer Viper V3 Pro
 #
 # 2) 自定义原始 HID 规则（protocol=custom）

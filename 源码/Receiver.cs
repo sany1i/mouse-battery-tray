@@ -9,15 +9,16 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 [assembly: AssemblyTitle("外设电量")]
-[assembly: AssemblyProduct("鼠标与键盘电量")]
-[assembly: AssemblyDescription("鼠标与键盘 USB 接收器电量监视器")]
-[assembly: AssemblyVersion("2.5.0.0")]
-[assembly: AssemblyFileVersion("2.5.0.0")]
+[assembly: AssemblyProduct("外设电量")]
+[assembly: AssemblyDescription("无线鼠标、键盘与耳机电量监视器")]
+[assembly: AssemblyVersion("2.6.0.0")]
+[assembly: AssemblyFileVersion("2.6.0.0")]
 
 internal enum DeviceKind
 {
     Keyboard,
-    Mouse
+    Mouse,
+    Headset
 }
 
 internal sealed class DeviceBattery
@@ -59,6 +60,7 @@ internal static partial class Receiver
     private static string lastLogiPath;
     private static DeviceRoute cachedKeyboardRoute;
     private static DeviceRoute cachedMouseRoute;
+    private static DeviceRoute cachedHeadsetRoute;
 
     [DllImport("hid.dll")] private static extern void HidD_GetHidGuid(out Guid guid);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Get_Device_Interface_List_SizeW(out int size, ref Guid guid, string id, int flags);
@@ -70,11 +72,12 @@ internal static partial class Receiver
     [DllImport("hid.dll")] private static extern int HidP_GetCaps(IntPtr data, [Out] ushort[] caps);
     [DllImport("hid.dll", CharSet = CharSet.Unicode)] private static extern bool HidD_GetProductString(SafeFileHandle handle, StringBuilder buffer, int length);
 
-    public static async Task<DeviceBattery[]> ReadAllAsync(bool readKeyboard = true, bool readMouse = true, bool discover = true)
+    public static async Task<DeviceBattery[]> ReadAllAsync(bool readKeyboard = true, bool readMouse = true, bool readHeadset = true, bool discover = true)
     {
         string[] paths = EnumerateHidPaths();
         DeviceBattery keyboard = null;
         DeviceBattery mouse = null;
+        DeviceBattery headset = null;
 
         if (!discover)
         {
@@ -88,9 +91,15 @@ internal static partial class Receiver
                     ? QueryRouteAsync(paths, cachedMouseRoute)
                     : (standardMouse != null ? Task.FromResult(ReadStandardBattery(standardMouse)) : Task.FromResult<DeviceBattery>(null)))
                 : Task.FromResult<DeviceBattery>(null);
-            await Task.WhenAll(kbdTask, mouseTask).ConfigureAwait(false);
+            var hsTask = readHeadset
+                ? (cachedHeadsetRoute != null
+                    ? QueryRouteAsync(paths, cachedHeadsetRoute)
+                    : Task.FromResult<DeviceBattery>(null))
+                : Task.FromResult<DeviceBattery>(null);
+            await Task.WhenAll(kbdTask, mouseTask, hsTask).ConfigureAwait(false);
             keyboard = kbdTask.Result;
             mouse = mouseTask.Result;
+            headset = hsTask.Result;
             if (readKeyboard && keyboard == null)
             {
                 cachedKeyboardRoute = null;
@@ -101,13 +110,19 @@ internal static partial class Receiver
                 cachedMouseRoute = null;
                 standardMouse = null;
             }
+            if (readHeadset && headset == null)
+            {
+                cachedHeadsetRoute = null;
+            }
         }
         else
         {
             DeviceRoute prevKbdRoute = cachedKeyboardRoute;
             DeviceRoute prevMouseRoute = cachedMouseRoute;
+            DeviceRoute prevHsRoute = cachedHeadsetRoute;
             DeviceRoute kbdRoute = null;
             DeviceRoute mouseRoute = null;
+            DeviceRoute hsRoute = null;
             CustomDeviceRule[] rules = LoadCustomRules();
 
             if (rules.Length > 0)
@@ -130,6 +145,15 @@ internal static partial class Receiver
                         mouse = customMouse.Battery;
                     }
                 }
+                if (readHeadset)
+                {
+                    RouteMatch customHs = await DiscoverCustomRuleAsync(paths, rules, DeviceKind.Headset).ConfigureAwait(false);
+                    if (customHs != null)
+                    {
+                        hsRoute = customHs.Route;
+                        headset = customHs.Battery;
+                    }
+                }
             }
 
             bool needLogiKbd = readKeyboard && (keyboard == null || !keyboard.Percent.HasValue);
@@ -137,6 +161,7 @@ internal static partial class Receiver
             bool needEvisionKbd = needLogiKbd;
             bool needVendorKbd = needLogiKbd;
             bool needVendorMouse = needLogiMouse;
+            bool needVendorHs = readHeadset && (headset == null || !headset.Percent.HasValue);
 
             var logiTask = (needLogiKbd || needLogiMouse)
                 ? DiscoverLogiDevicesAsync(paths, needLogiKbd, needLogiMouse)
@@ -150,8 +175,11 @@ internal static partial class Receiver
             var vendorMouseTask = needVendorMouse
                 ? DiscoverVendorSlotAsync(paths, DeviceKind.Mouse)
                 : Task.FromResult<RouteMatch>(null);
+            var vendorHsTask = needVendorHs
+                ? DiscoverVendorSlotAsync(paths, DeviceKind.Headset)
+                : Task.FromResult<RouteMatch>(null);
 
-            await Task.WhenAll(logiTask, evisionTask, vendorKbdTask, vendorMouseTask).ConfigureAwait(false);
+            await Task.WhenAll(logiTask, evisionTask, vendorKbdTask, vendorMouseTask, vendorHsTask).ConfigureAwait(false);
 
             RouteMatch logiKbd = null;
             RouteMatch logiMouse = null;
@@ -185,6 +213,16 @@ internal static partial class Receiver
                 }
             }
 
+            if (readHeadset && (headset == null || !headset.Percent.HasValue))
+            {
+                RouteMatch chosenHs = vendorHsTask.Result;
+                if (chosenHs != null && (headset == null || chosenHs.Battery.Percent.HasValue))
+                {
+                    hsRoute = chosenHs.Route;
+                    headset = chosenHs.Battery;
+                }
+            }
+
             if (readKeyboard && (keyboard == null || !keyboard.Percent.HasValue))
             {
                 DeviceBattery btKeyboard = ReadBluetoothBattery(paths, DeviceKind.Keyboard);
@@ -201,6 +239,15 @@ internal static partial class Receiver
                 {
                     mouse = btMouse;
                     mouseRoute = new DeviceRoute { Protocol = "bluetooth", Kind = DeviceKind.Mouse, Id = btMouse.Id, Name = btMouse.Name };
+                }
+            }
+            if (readHeadset && (headset == null || !headset.Percent.HasValue))
+            {
+                DeviceBattery btHs = ReadBluetoothBattery(paths, DeviceKind.Headset);
+                if (btHs != null)
+                {
+                    headset = btHs;
+                    hsRoute = new DeviceRoute { Protocol = "bluetooth", Kind = DeviceKind.Headset, Id = btHs.Id, Name = btHs.Name };
                 }
             }
 
@@ -286,15 +333,33 @@ internal static partial class Receiver
                 };
             }
 
+            if (readHeadset && headset == null && prevHsRoute != null
+                && prevHsRoute.Protocol != "bluetooth" && FindMatchingPath(paths, prevHsRoute.Path) != null)
+            {
+                hsRoute = prevHsRoute;
+                headset = new DeviceBattery
+                {
+                    Id = prevHsRoute.Id,
+                    Kind = DeviceKind.Headset,
+                    Name = prevHsRoute.Name,
+                    Percent = null,
+                    Charging = false,
+                    Present = true
+                };
+            }
+
             if (readKeyboard) cachedKeyboardRoute = kbdRoute;
             if (readMouse) cachedMouseRoute = mouseRoute;
+            if (readHeadset) cachedHeadsetRoute = hsRoute;
         }
 
-        var result = new List<DeviceBattery>(2);
+        var result = new List<DeviceBattery>(3);
         if (keyboard != null)
             result.Add(keyboard);
         if (mouse != null)
             result.Add(mouse);
+        if (headset != null)
+            result.Add(headset);
         return result.ToArray();
     }
 

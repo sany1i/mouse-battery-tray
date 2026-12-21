@@ -216,7 +216,7 @@ internal static class BatteryRenderer
             for (int i = 0; i < items.Length; i++)
             {
                 if (i > 0) total += itemGap;
-                float iconW = items[i].Kind == DeviceKind.Keyboard ? 18.5f * dpi : 12.0f * dpi;
+                float iconW = items[i].Kind == DeviceKind.Keyboard ? 18.5f * dpi : items[i].Kind == DeviceKind.Headset ? 15.5f * dpi : 12.0f * dpi;
                 string text = items[i].Percent.HasValue ? items[i].Percent.Value + "%" : "--";
                 float textW = g.MeasureString(text, font, 200, fmt).Width;
                 total += iconW + iconTextGap + textW;
@@ -284,7 +284,7 @@ internal static class BatteryRenderer
             {
                 texts[i] = items[i].Percent.HasValue ? items[i].Percent.Value + "%" : "--";
                 widths[i] = g.MeasureString(texts[i], font, 200, fmt).Width;
-                float iconW = items[i].Kind == DeviceKind.Keyboard ? 18.5f * dpi : 12.0f * dpi;
+                float iconW = items[i].Kind == DeviceKind.Keyboard ? 18.5f * dpi : items[i].Kind == DeviceKind.Headset ? 15.5f * dpi : 12.0f * dpi;
                 if (i > 0) contentW += itemGap;
                 contentW += iconW + iconTextGap + widths[i];
             }
@@ -294,8 +294,8 @@ internal static class BatteryRenderer
             {
                 var dev = items[i];
                 var pal = BatteryPalette.Resolve(dev.Percent, dev.Charging, dev.Asleep, darkTaskbar);
-                float iconW = dev.Kind == DeviceKind.Keyboard ? 18.5f * dpi : 12.0f * dpi;
-                float iconH = dev.Kind == DeviceKind.Keyboard ? 12.8f * dpi : 16.8f * dpi;
+                float iconW = dev.Kind == DeviceKind.Keyboard ? 18.5f * dpi : dev.Kind == DeviceKind.Headset ? 15.5f * dpi : 12.0f * dpi;
+                float iconH = dev.Kind == DeviceKind.Keyboard ? 12.8f * dpi : dev.Kind == DeviceKind.Headset ? 15.2f * dpi : 16.8f * dpi;
                 float iconY = (size.Height - iconH) / 2f;
 
                 DrawDeviceGlyph(g, dev.Kind, new RectangleF(x, iconY, iconW, iconH), pal.Icon, dev.Charging, dpi);
@@ -315,8 +315,51 @@ internal static class BatteryRenderer
     {
         if (kind == DeviceKind.Keyboard)
             DrawKeyboardGlyph(g, rect, color, charging, dpi);
+        else if (kind == DeviceKind.Headset)
+            DrawHeadsetGlyph(g, rect, color, charging, dpi);
         else
             DrawMouseGlyph(g, rect, color, charging, dpi);
+    }
+
+    private static void DrawHeadsetGlyph(Graphics g, RectangleF rect, Color color, bool charging, float dpi)
+    {
+        float stroke = Math.Max(1.3f, 1.5f * dpi);
+        float bandPadX = stroke * 0.65f + rect.Width * 0.06f;
+        float bandW = Math.Max(4f, rect.Width - bandPadX * 2f);
+        float bandH = Math.Max(4f, rect.Height * 0.90f);
+        float bandX = rect.X + bandPadX;
+        float bandY = rect.Y + stroke * 0.55f;
+
+        float cupW = Math.Max(2.8f, rect.Width * 0.25f);
+        float cupH = Math.Max(4.2f, rect.Height * 0.44f);
+        float cupY = rect.Bottom - cupH - stroke * 0.25f;
+        float stemEndY = cupY + cupH * 0.30f;
+
+        using (var pen = new Pen(color, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            g.DrawArc(pen, bandX, bandY, bandW, bandH, 180f, 180f);
+            float archMidY = bandY + bandH * 0.50f;
+            if (stemEndY > archMidY)
+            {
+                g.DrawLine(pen, bandX, archMidY, bandX, stemEndY);
+                g.DrawLine(pen, bandX + bandW, archMidY, bandX + bandW, stemEndY);
+            }
+        }
+
+        float rad = Math.Max(1.3f, cupW * 0.45f);
+        using (var brush = new SolidBrush(color))
+        using (var leftCup = RoundedRect(new RectangleF(rect.X + 0.1f, cupY, cupW, cupH), rad))
+        using (var rightCup = RoundedRect(new RectangleF(rect.Right - cupW - 0.1f, cupY, cupW, cupH), rad))
+        {
+            g.FillPath(brush, leftCup);
+            g.FillPath(brush, rightCup);
+        }
+
+        if (charging)
+        {
+            DrawMiniBolt(g, rect.X + rect.Width * 0.5f, rect.Y + rect.Height * 0.62f,
+                rect.Width * 0.34f, rect.Height * 0.48f, color);
+        }
     }
 
     private static void DrawMouseGlyph(Graphics g, RectangleF rect, Color color, bool charging, float dpi)
@@ -455,6 +498,13 @@ internal static class BatteryRenderer
             var kr = new RectangleF((size - kw) / 2f, glyphTop + (glyphAreaH - kh) / 2f, kw, kh);
             DrawMiniKeyboardIcon(g, kr, pal.Icon, charging, glyphStroke);
         }
+        else if (kind == DeviceKind.Headset)
+        {
+            float hw = Math.Max(5.6f, glyphAreaH * 1.05f);
+            float hh = Math.Max(5.2f, glyphAreaH * 0.96f);
+            var hr = new RectangleF((size - hw) / 2f, glyphTop + (glyphAreaH - hh) / 2f, hw, hh);
+            DrawMiniHeadsetIcon(g, hr, pal.Icon, charging, glyphStroke);
+        }
         else
         {
             float mh = Math.Max(5.2f, glyphAreaH * 0.96f);
@@ -486,6 +536,27 @@ internal static class BatteryRenderer
             })
                 g.DrawString(text, font, brush, new RectangleF(0f, numTop - 0.3f, size, numH + 0.6f), fmt);
         }
+    }
+
+    private static void DrawMiniHeadsetIcon(Graphics g, RectangleF rect, Color color, bool charging, float stroke)
+    {
+        float bandPadX = stroke * 0.6f + rect.Width * 0.05f;
+        float bandW = Math.Max(3f, rect.Width - bandPadX * 2f);
+        float bandH = Math.Max(3f, rect.Height * 0.88f);
+        float cupW = Math.Max(1.6f, rect.Width * 0.27f);
+        float cupH = Math.Max(2.6f, rect.Height * 0.46f);
+        float cupY = rect.Bottom - cupH;
+        using (var pen = new Pen(color, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawArc(pen, rect.X + bandPadX, rect.Y + stroke * 0.5f, bandW, bandH, 180f, 180f);
+        using (var brush = new SolidBrush(color))
+        using (var l = RoundedRect(new RectangleF(rect.X, cupY, cupW, cupH), cupW * 0.4f))
+        using (var r = RoundedRect(new RectangleF(rect.Right - cupW, cupY, cupW, cupH), cupW * 0.4f))
+        {
+            g.FillPath(brush, l);
+            g.FillPath(brush, r);
+        }
+        if (charging)
+            DrawMiniBolt(g, rect.X + rect.Width * 0.5f, rect.Y + rect.Height * 0.62f, rect.Width * 0.36f, rect.Height * 0.52f, color);
     }
 
     private static void DrawMiniMouseIcon(Graphics g, RectangleF rect, Color color, bool charging, float stroke)

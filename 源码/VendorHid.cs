@@ -16,6 +16,7 @@ internal static partial class Receiver
     private static bool IsZ75(string path) { return path.Contains("vid_258a&pid_01bb") && path.Contains("&mi_01&col01"); }
     private static bool IsVT9(string path) { return path.Contains("vid_24ae&pid_185a") && path.Contains("&mi_01"); }
     private static bool IsMchose5253(string path) { return path.Contains("vid_5253&pid_"); }
+    private static bool IsMchoseHeadsetPath(string path) { return path.Contains("vid_3837&pid_") || path.Contains("vid_291d&pid_385d"); }
     private static bool IsCompx17Path(string path) { return path.Contains("vid_3554&pid_") || path.Contains("vid_3710&pid_"); }
     private static bool IsRazerPath(string path) { return path.Contains("vid_1532&pid_"); }
     private static bool IsByKeyboardPath(string path) { return path.Contains("vid_391d&pid_"); }
@@ -44,6 +45,20 @@ internal static partial class Receiver
         catch (System.Security.SecurityException) { }
 
         string[] lowerPaths = paths.Select(p => p.ToLowerInvariant()).ToArray();
+
+        if (kind == DeviceKind.Headset)
+        {
+            foreach (string path in lowerPaths.Where(IsMchoseHeadsetPath).OrderByDescending(p => p == saved).ThenByDescending(p => p.Contains("&col05")))
+            {
+                RouteMatch m = await TryVendorProbeAsync("mchose_headset", path, kind, saved, key).ConfigureAwait(false);
+                if (m != null)
+                {
+                    if (m.Battery.Percent.HasValue) return m;
+                    if (pending == null) pending = m;
+                }
+            }
+            return pending;
+        }
 
         if (mouse)
         {
@@ -198,6 +213,7 @@ internal static partial class Receiver
     {
         string lower = path.ToLowerInvariant();
         if (protocol == "realtek5253") return QueryMchose5253Async(path, overrideName);
+        if (protocol == "mchose_headset") return QueryMchoseHeadsetAsync(path, overrideName);
         if (protocol == "compx17") return QueryCompx17MouseAsync(path, overrideName);
         if (protocol == "razer") return QueryRazerAsync(path, kind, overrideName);
         if (protocol == "rongyuan_f7") return QueryRongyuan374AAsync(path, kind, overrideName);
@@ -213,6 +229,85 @@ internal static partial class Receiver
         if (protocol == "k99v3")
             return QueryVendor(path, false, false, -1, overrideName);
         return Task.FromResult<DeviceBattery>(null);
+    }
+
+    private static async Task<DeviceBattery> QueryMchoseHeadsetAsync(string path, string overrideName)
+    {
+        string name;
+        string devId = "mchose_hs:" + ShortVidPid(path);
+        using (var probe = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+        {
+            IntPtr data;
+            if (probe.IsInvalid || !HidD_GetPreparsedData(probe, out data)) return null;
+            var caps = new ushort[32];
+            try { if (HidP_GetCaps(data, caps) < 0) return null; }
+            finally { HidD_FreePreparsedData(data); }
+            if (caps[1] != 0xFF90 || caps[2] != 64 || caps[3] != 64) return null;
+            name = !String.IsNullOrWhiteSpace(overrideName) ? overrideName : CleanProductName(ReadProductName(probe), "MCHOSE 无线耳机");
+        }
+
+        using (var hr = CreateFile(path, 0x80000000u, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero))
+        using (var hw = CreateFile(path, 0x40000000u, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+        {
+            if (hr.IsInvalid || hw.IsInvalid) return null;
+
+            var req = new byte[64];
+            req[0] = 0x55;
+            req[1] = 0x65;
+            req[2] = 0x01;
+
+            using (var fsr = new FileStream(hr, FileAccess.Read, 64, true))
+            using (var fsw = new FileStream(hw, FileAccess.Write, 64, false))
+            using (var stop = new CancellationTokenSource(900))
+            using (stop.Token.Register(() => CancelIoEx(hr, IntPtr.Zero)))
+            {
+                var reply = new byte[64];
+                Task<int> readTask = null;
+                try
+                {
+                    readTask = fsr.ReadAsync(reply, 0, 64, stop.Token);
+                    fsw.Write(req, 0, req.Length);
+                    fsw.Flush();
+
+                    for (int i = 0; i < 6 && !stop.IsCancellationRequested; i++)
+                    {
+                        int n = await readTask.ConfigureAwait(false);
+                        readTask = null;
+                        if (n <= 0) break;
+                        if (DiagnosticLines != null)
+                            DiagnosticLines.Add(ShortHidId(path) + " · mchose_hs[" + i + "]: " + BitConverter.ToString(reply, 0, Math.Min(n, 16)));
+
+                        if (n >= 4 && reply[0] == 0x55 && reply[1] == 0x65)
+                        {
+                            byte pct = reply[2];
+                            byte state = reply[3];
+                            if (state == 0x1A || pct > 100 || (state == 0x00 && pct == 0))
+                                return new DeviceBattery { Id = devId, Kind = DeviceKind.Headset, Name = name, Percent = null, Charging = false, Present = true };
+                            if (state == 0x04)
+                                return new DeviceBattery { Id = devId, Kind = DeviceKind.Headset, Name = name, Percent = 100, Charging = true, Present = true };
+                            if (state == 0x01 || state == 0x03)
+                                return new DeviceBattery { Id = devId, Kind = DeviceKind.Headset, Name = name, Percent = pct, Charging = true, Present = true };
+                            return new DeviceBattery { Id = devId, Kind = DeviceKind.Headset, Name = name, Percent = pct, Charging = false, Present = true };
+                        }
+
+                        if (i + 1 < 6)
+                            readTask = fsr.ReadAsync(reply, 0, 64, stop.Token);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (IOException) { }
+                finally
+                {
+                    if (readTask != null)
+                    {
+                        if (!readTask.IsCompleted)
+                            CancelIoEx(hr, IntPtr.Zero);
+                        ObserveIoFailure(readTask);
+                    }
+                }
+            }
+        }
+        return new DeviceBattery { Id = devId, Kind = DeviceKind.Headset, Name = name, Percent = null, Charging = false, Present = true };
     }
 
     private static async Task<DeviceBattery> QueryCompx17MouseAsync(string path, string overrideName)
